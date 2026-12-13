@@ -20,15 +20,19 @@ const MODEL_NAME = 'gemma-1.1-2b-it-int4';
 const MODEL_URL =
   'https://huggingface.co/t-ghosh/gemma-tflite/resolve/main/gemma-1.1-2b-it-cpu-int4.bin';
 
-// For testing: load a model file already pushed to the device (no download).
+// DEV ONLY: load a model file already pushed to the device (no download).
+// This path is in Android shared storage, which other apps can write to, so it
+// is never used in release builds — there the model always comes from the
+// download above, stored in the app's private storage.
 // HARDCODED (not an env var) — env-var inlining kept getting stuck on Metro's
-// bundle cache and pointing at a deleted file. This is the Gemma 2 2B .task in
-// the app's files dir.
-const LOCAL_PATH = '/storage/emulated/0/Android/data/com.anonymous.curio/files/gemma2.task';
+// bundle cache and pointing at a deleted file.
+const DEV_LOCAL_PATH: string | null = __DEV__
+  ? '/storage/emulated/0/Android/data/com.anonymous.curio/files/gemma2.task'
+  : null;
 
-// Optional HF token for gated repos (not needed for the public mirror above).
-const HF_TOKEN = process.env.EXPO_PUBLIC_HF_TOKEN;
-const DL_HEADERS = HF_TOKEN ? { Authorization: `Bearer ${HF_TOKEN}` } : undefined;
+// No auth header: the model is a public mirror. Never ship a token in an
+// EXPO_PUBLIC_* variable — those are inlined into the app bundle. If a gated
+// model is ever needed, download it via the backend (or a short-lived signed URL).
 
 type LocalRung = {
   tier_index: number;
@@ -60,12 +64,12 @@ export async function ensureModel(onProgress?: (pct: number) => void): Promise<v
   if (loading) return loading;
   loading = (async () => {
     // Local-file override: load directly from a pushed model, no download.
-    if (LOCAL_PATH) {
+    if (DEV_LOCAL_PATH) {
       try {
-        handle = await ExpoLlmMediapipe.createModel(LOCAL_PATH, 1024, 40, TEMPERATURE, SEED);
+        handle = await ExpoLlmMediapipe.createModel(DEV_LOCAL_PATH, 1024, 40, TEMPERATURE, SEED);
         return;
       } catch (err) {
-        console.warn(`Local path override ${LOCAL_PATH} failed or not found, falling back to download:`, err);
+        console.warn(`Local path override ${DEV_LOCAL_PATH} failed or not found, falling back to download:`, err);
       }
     }
     modelManager.registerModel(MODEL_NAME, MODEL_URL);
@@ -79,7 +83,7 @@ export async function ensureModel(onProgress?: (pct: number) => void): Promise<v
       }, 500);
     }
     try {
-      await modelManager.downloadModel(MODEL_NAME, { overwrite: false, headers: DL_HEADERS });
+      await modelManager.downloadModel(MODEL_NAME, { overwrite: false });
     } finally {
       if (poll) clearInterval(poll);
     }
