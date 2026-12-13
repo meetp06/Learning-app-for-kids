@@ -9,10 +9,13 @@ from curio.run import Standing
 WIDTH, HEIGHT = 1080, 1350  # 4:5 — tallest aspect that survives every feed
 MARGIN = 80
 
-BG = (18, 18, 22)
-FG = (245, 244, 240)
-ACCENT = (255, 178, 66)
-MUTED = (140, 140, 150)
+# Bushido Paper — matches the app's design tokens (mobile/src/theme.ts) so a
+# shared card reads as the same product as the screen it came from.
+BG = (255, 248, 246)  # paper surface (#fff8f6)
+FG = (44, 22, 14)  # ink / on-surface (#2c160e)
+ACCENT = (186, 26, 32)  # crimson brush (#ba1a20)
+MUTED = (120, 119, 111)  # outline / muted (#78776f)
+TRACK = (201, 198, 189)  # progress-bar groove (#c9c6bd)
 
 ASSETS = pathlib.Path(__file__).parent / "assets"
 FONT_FILE = ASSETS / "Inter-Variable.ttf"
@@ -50,6 +53,9 @@ def render_card(topic: str, depth: int, tier_count: int, standing: Standing) -> 
     bold = lambda size: _font("Bold", size)
     regular = lambda size: _font("Regular", size)
 
+    # Crimson brush rule across the top — the bushido accent.
+    draw.rectangle([0, 0, WIDTH, 12], fill=ACCENT)
+
     draw.text((MARGIN, 190), "I GOT TO", font=regular(34), fill=MUTED)
     # The brag number. Biggest thing on the card by a wide margin — it is what
     # someone reads from a thumbnail in a feed.
@@ -60,7 +66,7 @@ def render_card(topic: str, depth: int, tier_count: int, standing: Standing) -> 
     # Progress bar: depth out of the full ladder.
     bar_y, bar_w, bar_h = 620, WIDTH - (MARGIN * 2), 22
     draw.rounded_rectangle(
-        [MARGIN, bar_y, MARGIN + bar_w, bar_y + bar_h], radius=11, fill=(40, 40, 48)
+        [MARGIN, bar_y, MARGIN + bar_w, bar_y + bar_h], radius=11, fill=TRACK
     )
     filled = int(bar_w * depth / tier_count)
     if filled > 0:

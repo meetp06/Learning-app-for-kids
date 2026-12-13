@@ -2,6 +2,10 @@ class CurioError(Exception):
     """Base for all Curio domain errors."""
 
 
+class RunNotFound(CurioError):
+    """No run with this id — in memory or in the store. Maps to a 404."""
+
+
 class TopicRefused(CurioError):
     """Claude declined the topic. Surface honestly; do not fake a lesson."""
 

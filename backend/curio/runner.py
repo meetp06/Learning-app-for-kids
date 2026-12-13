@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from curio.buffer import RungBuffer, RungTimeout
 from curio.config import MAX_MATERIALIZE_PER_RUN, TIER_COUNT
-from curio.errors import CurioError
+from curio.errors import CurioError, RunNotFound
 from curio.library import normalize_topic
 from curio.models import LadderSpec, Rung
 from curio.run import score_for, standing_for
@@ -179,11 +179,20 @@ class Runner:
         }
 
     async def result(self, run_id: str) -> dict:
-        run = self._runs[run_id]
+        run = self._runs.get(run_id)
+        if run is not None:
+            topic, normalized, depth = run.topic, run.normalized, run.depth
+        else:
+            # The in-memory run is gone (restart/eviction). Rebuild from the
+            # store so the result screen and brain card survive a restart.
+            row = self._store.get_run(run_id)
+            if row is None:
+                raise RunNotFound(run_id)
+            topic, normalized, depth = row["topic"], row["normalized"], row["depth"]
         return {
-            "topic": run.topic,
-            "depth": run.depth,
-            "score": score_for(run.depth),
+            "topic": topic,
+            "depth": depth,
+            "score": score_for(depth),
             "tier_count": self._tier_count,
-            "standing": standing_for(run.normalized, run.depth, self._store),
+            "standing": standing_for(normalized, depth, self._store),
         }

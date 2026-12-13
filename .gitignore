@@ -10,3 +10,4 @@ out/
 backend/evals/out/
 .DS_Store
 *.egg-info/
+.idea/

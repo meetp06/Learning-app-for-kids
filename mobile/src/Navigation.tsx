@@ -25,8 +25,8 @@ const TIER_COUNT = 15;
 export type RootStackParamList = {
   Onboarding: undefined;
   Tabs: undefined;
-  Play: { runId: string; firstRung: PublicRung };
-  Result: { runId: string };
+  Play: { runId: string; firstRung: PublicRung; local?: boolean };
+  Result: { runId: string; local?: boolean };
   Leaderboard: undefined;
   Community: undefined;
   AvatarStudio: undefined;
@@ -80,13 +80,18 @@ function Tabs() {
       })}
     >
       <Tab.Screen name="Home">
-        {({ navigation }) => <HomeScreen onBegin={() => navigation.navigate('Create')} />}
+        {({ navigation }) => (
+          <HomeScreen
+            onBegin={() => navigation.navigate('Create')}
+            onOpenClimb={(runId) => navigation.getParent()?.navigate('Result', { runId })}
+          />
+        )}
       </Tab.Screen>
       <Tab.Screen name="Create" options={{ title: 'Climb' }}>
         {({ navigation }) => (
           <PromptScreen
-            onStarted={(runId, firstRung) =>
-              navigation.getParent()?.navigate('Play', { runId, firstRung })
+            onStarted={(runId, firstRung, local) =>
+              navigation.getParent()?.navigate('Play', { runId, firstRung, local })
             }
           />
         )}
@@ -112,13 +117,22 @@ function PlayRoute({ navigation, route }: NativeStackScreenProps<RootStackParamL
       runId={route.params.runId}
       firstRung={route.params.firstRung}
       tierCount={TIER_COUNT}
-      onFinished={() => navigation.replace('Result', { runId: route.params.runId })}
+      local={route.params.local}
+      onFinished={() =>
+        navigation.replace('Result', { runId: route.params.runId, local: route.params.local })
+      }
     />
   );
 }
 
 function ResultRoute({ navigation, route }: NativeStackScreenProps<RootStackParamList, 'Result'>) {
-  return <ResultScreen runId={route.params.runId} onRestart={() => navigation.navigate('Tabs')} />;
+  return (
+    <ResultScreen
+      runId={route.params.runId}
+      local={route.params.local}
+      onRestart={() => navigation.navigate('Tabs')}
+    />
+  );
 }
 
 export default function Navigation() {

@@ -9,18 +9,21 @@ import {
   View,
 } from 'react-native';
 import { fetchRung, submitAnswer, type PublicRung } from '../api';
+import { answerLocal } from '../localModel';
 import { colors, font, paperShadow, paperShadowSoft, type } from '../theme';
+import { playSfx } from '../sound';
 
 type Props = {
   runId: string;
   firstRung: PublicRung;
   tierCount: number;
   onFinished: () => void;
+  local?: boolean;
 };
 
 const REVEAL_MS = 1700;
 
-export default function PlayScreen({ runId, firstRung, tierCount, onFinished }: Props) {
+export default function PlayScreen({ runId, firstRung, tierCount, onFinished, local }: Props) {
   const [rung, setRung] = useState<PublicRung>(firstRung);
   const [chosen, setChosen] = useState<number | null>(null);
   const [correctIndex, setCorrectIndex] = useState<number | null>(null);
@@ -36,12 +39,16 @@ export default function PlayScreen({ runId, firstRung, tierCount, onFinished }: 
 
   async function choose(index: number) {
     if (chosen !== null || loading) return;
+    playSfx('tap');
     setChosen(index);
     setLoading(true);
     try {
-      const result = await submitAnswer(runId, rung.tier_index, index);
+      const result = local
+        ? await answerLocal(rung.tier_index, index)
+        : await submitAnswer(runId, rung.tier_index, index);
       setCorrectIndex(result.correct_index);
       setExplanation(result.explanation);
+      playSfx(result.correct ? 'correct' : 'wrong');
       setLoading(false);
 
       setTimeout(() => {

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, View } from 'react-native';
 import {
@@ -9,6 +10,8 @@ import {
 } from '@expo-google-fonts/bricolage-grotesque';
 import { colors } from './src/theme';
 import Navigation from './src/Navigation';
+import { initSound } from './src/sound';
+import { loadSoundEnabled } from './src/storage';
 
 export default function App() {
   const [fontsLoaded] = useFonts({
@@ -17,6 +20,10 @@ export default function App() {
     BricolageGrotesque_700Bold,
     BricolageGrotesque_800ExtraBold,
   });
+
+  useEffect(() => {
+    loadSoundEnabled().then(initSound);
+  }, []);
 
   if (!fontsLoaded) {
     return (

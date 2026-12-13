@@ -69,12 +69,32 @@ def _strict_schema(output_format: type[BaseModel]) -> dict:
     return schema
 
 
-class _GroqMessages:
-    """Implements `.parse(...)` against an OpenAI-compatible chat client."""
+class _OpenAICompatMessages:
+    """Implements `.parse(...)` against any OpenAI-compatible chat client.
 
-    def __init__(self, openai_client, max_attempts: int):
+    Groq and Gemini both speak the OpenAI chat API with strict `json_schema`
+    structured output, so they share this one implementation. They differ only
+    in two knobs, injected at construction:
+      - `reasoning_effort`: Groq's gpt-oss takes "low"/"medium"/"high"; Gemini
+        2.5 Pro allocates thinking dynamically and is happiest with the param
+        omitted (None) so it can think as much as a hard quant question needs.
+      - `token_cap`: Groq's free tier bills reserved completion tokens against a
+        tight TPM budget, so it caps well under the caller's max_tokens; Gemini
+        has no such cap (None = pass the caller's max_tokens through).
+    """
+
+    def __init__(
+        self,
+        openai_client,
+        max_attempts: int,
+        *,
+        reasoning_effort: str | None = None,
+        token_cap: int | None = None,
+    ):
         self._client = openai_client
         self._max_attempts = max_attempts
+        self._reasoning_effort = reasoning_effort
+        self._token_cap = token_cap
 
     def parse(
         self,
@@ -87,7 +107,7 @@ class _GroqMessages:
         thinking=None,  # accepted for Anthropic API parity; see below
         **_ignored,
     ) -> _StructuredResponse:
-        del thinking  # Groq has no thinking control; the planner still passes it
+        del thinking  # no per-call thinking control here; the planner still passes it
         # Schema is enforced by strict json_schema mode (below), so it does NOT
         # need injecting into the prompt — keeping the prompt lean also saves
         # input tokens against the free tier's tight TPM budget.
@@ -104,34 +124,67 @@ class _GroqMessages:
             },
         }
 
-        # Groq free tier counts reserved completion tokens against TPM, so cap
-        # well under the Anthropic-sized max_tokens the caller passes.
-        completion_tokens = min(max_tokens, config.GROQ_MAX_TOKENS)
+        completion_tokens = (
+            max_tokens if self._token_cap is None else min(max_tokens, self._token_cap)
+        )
+        extra: dict = {}
+        if self._reasoning_effort is not None:
+            extra["reasoning_effort"] = self._reasoning_effort
+
+        from openai import APIError
 
         for _ in range(self._max_attempts):
-            completion = self._client.chat.completions.create(
-                model=model,
-                messages=chat_messages,
-                response_format=response_format,
-                max_completion_tokens=completion_tokens,
-                reasoning_effort=config.GROQ_REASONING_EFFORT,
-            )
+            try:
+                completion = self._client.chat.completions.create(
+                    model=model,
+                    messages=chat_messages,
+                    response_format=response_format,
+                    max_completion_tokens=completion_tokens,
+                    **extra,
+                )
+            except APIError:
+                # Rate limit / quota / transient API error. Treat as a failed
+                # attempt; exhausting them returns None, which the planner/
+                # materializer translate into an honest Plan/MaterializeFailed
+                # (a CurioError) — never a fabricated lesson.
+                continue
             text = completion.choices[0].message.content
             try:
                 parsed = output_format.model_validate_json(text)
             except (ValidationError, ValueError):
-                continue  # free models fumble the schema sometimes; try again
+                continue  # open models fumble the schema sometimes; try again
             return _StructuredResponse(parsed_output=parsed)
 
         # Exhausted. None routes into the caller's PlanFailed/MaterializeFailed.
         return _StructuredResponse(parsed_output=None)
 
 
+# Back-compat alias: existing tests import _GroqMessages.
+_GroqMessages = _OpenAICompatMessages
+
+
 class GroqClient:
     """Anthropic-shaped facade over a Groq (OpenAI-compatible) chat client."""
 
     def __init__(self, openai_client, max_attempts: int = 3):
-        self.messages = _GroqMessages(openai_client, max_attempts)
+        self.messages = _OpenAICompatMessages(
+            openai_client,
+            max_attempts,
+            reasoning_effort=config.GROQ_REASONING_EFFORT,
+            token_cap=config.GROQ_MAX_TOKENS,
+        )
+
+
+class GeminiClient:
+    """Anthropic-shaped facade over Gemini's OpenAI-compatible chat client."""
+
+    def __init__(self, openai_client, max_attempts: int = 3):
+        self.messages = _OpenAICompatMessages(
+            openai_client,
+            max_attempts,
+            reasoning_effort=config.GEMINI_REASONING_EFFORT,
+            token_cap=None,
+        )
 
 
 def make_client(provider: str | None = None):
@@ -158,5 +211,17 @@ def make_client(provider: str | None = None):
 
         openai_client = OpenAI(base_url=config.GROQ_BASE_URL, api_key=key)
         return GroqClient(openai_client)
+
+    if provider == "gemini":
+        key = os.getenv("GEMINI_API_KEY")
+        if not key:
+            raise RuntimeError(
+                "GEMINI_API_KEY is not set. Get a key at aistudio.google.com/apikey, "
+                "or set LLM_PROVIDER=groq (free) / anthropic to use those instead."
+            )
+        from openai import OpenAI
+
+        openai_client = OpenAI(base_url=config.GEMINI_BASE_URL, api_key=key)
+        return GeminiClient(openai_client)
 
     raise ValueError(f"Unknown provider {provider!r}")

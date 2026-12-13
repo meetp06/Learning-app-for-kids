@@ -34,12 +34,14 @@ class FakeRunner:
         rung_result=None,
         answer_result=None,
         result_result=None,
+        result_exc=None,
     ):
         self._start_result = start_result
         self._start_exc = start_exc
         self._rung_result = rung_result
         self._answer_result = answer_result
         self._result_result = result_result
+        self._result_exc = result_exc
         self.calls: list[tuple] = []
 
     async def start(self, topic, player_id):
@@ -58,7 +60,61 @@ class FakeRunner:
 
     async def result(self, run_id):
         self.calls.append(("result", run_id))
+        if self._result_exc is not None:
+            raise self._result_exc
         return self._result_result
+
+
+class FakeStore:
+    """Stands in for PostgresRunStore for the profile/leaderboard endpoints."""
+
+    def __init__(self, name=None, stats=None, recent=None, board=None):
+        self._name = name
+        self._stats = stats or {"climbs": 0, "xp": 0, "best_depth": 0, "topics": 0}
+        self._recent = recent or []
+        self._board = board or []
+        self.set_calls: list[tuple] = []
+
+    def get_player_name(self, player_id):
+        return self._name
+
+    def set_player_name(self, player_id, name):
+        self.set_calls.append((player_id, name))
+        self._name = name
+
+    def player_stats(self, player_id):
+        return self._stats
+
+    def player_recent(self, player_id, limit=20):
+        return self._recent
+
+    def leaderboard(self, limit=50):
+        return list(self._board)
+
+    def global_activity(self, limit=30):
+        return self._recent
+
+    def create_duel(self, code, creator_id, topic, normalized, run_id):
+        self.duel = {
+            "code": code, "creator_id": creator_id, "topic": topic,
+            "run_id": run_id, "opponent_id": None,
+        }
+
+    def duel_topic(self, code):
+        d = getattr(self, "duel", None)
+        if d is None or d["code"] != code:
+            return None
+        return (d["topic"], d["creator_id"])
+
+    def join_duel(self, code, opponent_id, run_id):
+        d = getattr(self, "duel", None)
+        if d is None or d["opponent_id"] is not None:
+            return False
+        d["opponent_id"] = opponent_id
+        return True
+
+    def get_duel(self, code):
+        return getattr(self, "_duel_status_row", None)
 
 
 @pytest.fixture
@@ -206,3 +262,128 @@ async def test_get_result_returns_score_and_standing(client):
     assert body["score"] == 7
     assert body["tier_count"] == 15
     assert body["standing"] == {"kind": "first_climber", "value": None}
+
+
+async def test_get_me_returns_real_stats_and_sets_cookie(client):
+    app.state.store = FakeStore(
+        name="Meet",
+        stats={"climbs": 3, "xp": 21, "best_depth": 9, "topics": 2},
+        recent=[
+            {"run_id": "r1", "topic": "DCF", "depth": 9, "finished": True,
+             "created_at": "2026-07-17T10:00:00+00:00"},
+        ],
+    )
+
+    response = await client.get("/me")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["name"] == "Meet"
+    assert body["stats"]["xp"] == 21
+    assert body["recent"][0]["topic"] == "DCF"
+    # A fresh visitor (no cookie) is minted an identity here, like POST /runs.
+    assert "player_id=" in response.headers.get("set-cookie", "")
+
+
+async def test_post_name_persists_and_validates(client):
+    store = FakeStore()
+    app.state.store = store
+
+    ok = await client.post("/me/name", json={"name": "  Ryu  "})
+    assert ok.status_code == 200
+    assert ok.json() == {"name": "Ryu"}
+    assert store.set_calls and store.set_calls[-1][1] == "Ryu"
+
+    blank = await client.post("/me/name", json={"name": "   "})
+    assert blank.status_code == 422
+
+    too_long = await client.post("/me/name", json={"name": "x" * 25})
+    assert too_long.status_code == 422
+
+
+async def test_leaderboard_ranks_and_flags_me(client):
+    app.state.store = FakeStore(
+        board=[
+            {"player_id": "p-other", "name": "Rival", "xp": 40, "climbs": 5, "best_depth": 12},
+            {"player_id": "p-me", "name": "Meet", "xp": 21, "climbs": 3, "best_depth": 9},
+        ]
+    )
+
+    response = await client.get(
+        "/leaderboard", headers={"Cookie": "player_id=p-me"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["me_rank"] == 2
+    assert body["entries"][0]["rank"] == 1
+    assert body["entries"][1]["is_me"] is True
+    # Raw player_id cookies must never leak to every client.
+    assert "player_id" not in body["entries"][0]
+
+
+async def test_community_returns_global_activity(client):
+    app.state.store = FakeStore(
+        recent=[{"run_id": "r1", "name": "Meet", "topic": "DCF",
+                 "depth": 9, "created_at": "2026-07-17T10:00:00+00:00"}],
+    )
+    response = await client.get("/community")
+    assert response.status_code == 200
+    assert response.json()["activity"][0]["topic"] == "DCF"
+
+
+async def test_create_duel_starts_run_and_returns_code(client):
+    app.state.runner = FakeRunner(start_result=("run-c", _rung(1)))
+    app.state.store = FakeStore()
+    response = await client.post("/duels", json={"topic": "DCF modeling"})
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["code"]) == 6
+    assert body["run_id"] == "run-c"
+    assert "correct_index" not in body["rung"]  # never leak the answer key
+
+
+async def test_join_unknown_duel_404(client):
+    app.state.runner = FakeRunner(start_result=("run-o", _rung(1)))
+    app.state.store = FakeStore()  # no duel created
+    response = await client.post("/duels/ABC123/join")
+    assert response.status_code == 404
+
+
+async def test_get_duel_reports_winner_when_both_finished(client):
+    store = FakeStore()
+    store._duel_status_row = {
+        "code": "ZVJSAF",
+        "topic": "DCF modeling",
+        "creator": {"id": "p1", "name": "Meet", "depth": 9, "finished": True},
+        "opponent": {"id": "p2", "name": "Rival", "depth": 5, "finished": True},
+    }
+    app.state.store = store
+    response = await client.get("/duels/ZVJSAF", headers={"Cookie": "player_id=p1"})
+    body = response.json()
+    assert body["status"] == "complete"
+    assert body["winner"] == "creator"
+    assert body["creator"]["is_me"] is True
+    assert "id" not in body["creator"]  # raw player_id must not leak
+
+
+async def test_result_unknown_run_returns_404_not_500(client):
+    from curio.errors import RunNotFound
+    app.state.runner = FakeRunner(result_exc=RunNotFound("nope"))
+    r = await client.get("/runs/nope")
+    assert r.status_code == 404
+
+
+async def test_card_unknown_run_returns_404_not_500(client):
+    from curio.errors import RunNotFound
+    app.state.runner = FakeRunner(result_exc=RunNotFound("nope"))
+    r = await client.get("/runs/nope/card.png")
+    assert r.status_code == 404
+
+
+async def test_generation_failure_returns_503_not_500(client):
+    from curio.errors import PlanFailed
+    app.state.runner = FakeRunner(start_exc=PlanFailed("AI over quota"))
+    r = await client.post("/runs", json={"topic": "anything"})
+    assert r.status_code == 503
+    assert "limit" in r.json()["detail"].lower() or "busy" in r.json()["detail"].lower()

@@ -1,27 +1,59 @@
-import { StyleSheet, Text, View } from 'react-native';
-import { colors, type } from '../theme';
-import { CrimsonButton, Icon } from '../ui';
+import { useState } from 'react';
+import { Image, StyleSheet, Text, TextInput, View } from 'react-native';
+import { colors, font, type } from '../theme';
+import { CrimsonButton } from '../ui';
+import { setName as setNameApi } from '../api';
+import { saveName } from '../storage';
+import { playSfx } from '../sound';
+
+const kabuto = require('../../assets/icon.png');
 
 export default function OnboardingScreen({ onBegin }: { onBegin: () => void }) {
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const begin = async () => {
+    playSfx('start');
+    const trimmed = name.trim();
+    if (trimmed) {
+      setBusy(true);
+      saveName(trimmed);
+      try {
+        await setNameApi(trimmed);
+      } catch {
+        /* name is optional; proceed even if it fails */
+      } finally {
+        setBusy(false);
+      }
+    }
+    onBegin();
+  };
+
   return (
     <View style={styles.root}>
       <View style={styles.top}>
-        <View style={styles.crest}>
-          <Icon name="fire" size={44} color={colors.crimson} />
-        </View>
+        <Image source={kabuto} style={styles.crest} resizeMode="contain" />
         <Text style={styles.title}>Forge Your Mind</Text>
         <Text style={styles.blurb}>
           Step onto the path of the scholar-warrior. Curio turns any topic into a ladder of
           questions you climb until you miss.
         </Text>
-        <View style={styles.social}>
-          <Icon name="account-group" size={18} color={colors.inkSoft} />
-          <Text style={styles.socialText}>Join 5M+ scholars</Text>
-        </View>
+        <TextInput
+          value={name}
+          onChangeText={setName}
+          placeholder="Choose your scholar name"
+          placeholderTextColor={colors.inkFaint}
+          maxLength={24}
+          style={styles.input}
+        />
       </View>
 
       <View style={styles.bottom}>
-        <CrimsonButton label="Begin Your Journey" icon="arrow-right" onPress={onBegin} />
+        <CrimsonButton
+          label={busy ? 'Sealing…' : 'Begin Your Journey'}
+          icon="arrow-right"
+          onPress={begin}
+        />
         <Text onPress={onBegin} style={styles.guest}>Continue as guest</Text>
       </View>
     </View>
@@ -31,14 +63,14 @@ export default function OnboardingScreen({ onBegin }: { onBegin: () => void }) {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.paper, padding: 28, justifyContent: 'space-between' },
   top: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
-  crest: {
-    width: 88, height: 88, borderRadius: 44, backgroundColor: colors.surface,
-    alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.line,
-  },
+  crest: { width: 120, height: 120, borderRadius: 24 },
   title: { ...type.displayLg, fontSize: 40, color: colors.ink, textAlign: 'center' },
   blurb: { ...type.bodyLg, color: colors.inkSoft, textAlign: 'center', maxWidth: 320 },
-  social: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
-  socialText: { ...type.label, color: colors.inkSoft },
+  input: {
+    fontFamily: font.semi, fontSize: 16, color: colors.ink, textAlign: 'center',
+    backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line,
+    borderRadius: 8, paddingHorizontal: 16, paddingVertical: 12, minWidth: 260, marginTop: 8,
+  },
   bottom: { gap: 14, paddingBottom: 20, alignItems: 'stretch' },
   guest: { ...type.bodyMd, color: colors.inkSoft, textDecorationLine: 'underline', textAlign: 'center' },
 });
