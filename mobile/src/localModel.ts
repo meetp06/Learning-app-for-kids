@@ -6,6 +6,7 @@
 // Public surface mirrors the backend API shape (startLocalRun / answerLocal /
 // localResult) so PlayScreen + ResultScreen drive cloud or local identically.
 import ExpoLlmMediapipe, { modelManager } from 'expo-llm-mediapipe';
+import { DocumentDirectoryPath, exists, hash, unlink } from '@dr.pogodin/react-native-fs';
 import type { PublicRung, AnswerResult, RunResult } from './api';
 
 export const LOCAL_AVAILABLE = true;
@@ -19,6 +20,25 @@ const TIER_COUNT = 15;
 const MODEL_NAME = 'gemma-1.1-2b-it-int4';
 const MODEL_URL =
   'https://huggingface.co/t-ghosh/gemma-tflite/resolve/main/gemma-1.1-2b-it-cpu-int4.bin';
+// SHA-256 of the file at MODEL_URL, as published by Hugging Face (LFS oid).
+// The model is refused unless the file on disk matches this exactly.
+const MODEL_SHA256 = 'ba103a4c9a7d0fc9d71015836e4c2412867db716e411000cc8573e882dce44cd';
+// Where expo-llm-mediapipe saves downloads (Android filesDir / iOS Documents).
+const MODEL_FILE = `${DocumentDirectoryPath}/llm_models/${MODEL_NAME}`;
+
+// Hash the downloaded file natively (1.3 GB — too big for JS). On mismatch the
+// file is deleted so the next attempt downloads a fresh copy.
+let verified = false;
+async function verifyModelFile(): Promise<void> {
+  if (verified) return;
+  if (!(await exists(MODEL_FILE))) throw new Error(`Model file missing at ${MODEL_FILE}`);
+  const digest = (await hash(MODEL_FILE, 'sha256')).toLowerCase();
+  if (digest !== MODEL_SHA256) {
+    await unlink(MODEL_FILE).catch(() => {});
+    throw new Error(`Model checksum mismatch (got ${digest}); file deleted, will re-download`);
+  }
+  verified = true;
+}
 
 // DEV ONLY: load a model file already pushed to the device (no download).
 // This path is in Android shared storage, which other apps can write to, so it
@@ -87,6 +107,7 @@ export async function ensureModel(onProgress?: (pct: number) => void): Promise<v
     } finally {
       if (poll) clearInterval(poll);
     }
+    await verifyModelFile();
     handle = await modelManager.loadDownloadedModel(MODEL_NAME, 1024, 40, TEMPERATURE, SEED);
   })();
   try {
